@@ -2157,6 +2157,6 @@ render();
 if(otherTabOpen()) openTwiceWarning();
 tabBeat();
 </script>
-<script>/* offline add-on, added on upload */if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js');}</script>
+<script>/* offline add-on, added on upload */if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js');}if(navigator.storage&&navigator.storage.persist){navigator.storage.persist();}</script>
 </body>
 </html>
