@@ -102,9 +102,9 @@ const VESSELS = [
   {abbr:"PA", name:"Pahu"},
 ];
 const TRIP_NS = ["1_1","1_2","2_1","2_2","3_1","3_2","4_1","4_2","0_0"];
-const TRIP_TYPES = ["Whale watch","Coastal","Research","Humpback survey","Scout"];   // no "Tracking" trip type (Krista, 6 + 13 Nov 2026); "Scout" = first-run presence trips, never abundance (Krista, 25 Nov 2026)
+const TRIP_TYPES = ["Whale watch","Coastal","Research","Humpback survey","Scout","Extra Kaikoura day"];   // "Extra Kaikoura day" = an extra day on the water in the Kaikoura area outside an abundance block, Wawahia only (Krista, 16 Dec 2026); no "Tracking" trip type (Krista, 6 + 13 Nov 2026); "Scout" = first-run presence trips, never abundance (Krista, 25 Nov 2026)
 // Wawahia: Research, or Humpback survey for the humpback block — never Whale watch / Coastal. Other vessels: no Humpback survey (Krista, 13 Nov 2026)
-function tripTypesFor(vessel){ return vessel==="WA" ? ["Research","Humpback survey","Scout"] : TRIP_TYPES.filter(x=>x!=="Humpback survey" && x!=="Scout"); }   // Scout = Wawahia first runs only
+function tripTypesFor(vessel){ return vessel==="WA" ? ["Research","Humpback survey","Scout","Extra Kaikoura day"] : TRIP_TYPES.filter(x=>x!=="Humpback survey" && x!=="Scout" && x!=="Extra Kaikoura day"); }   // Scout = Wawahia first runs only; Extra Kaikoura day = Wawahia only
 // Sperm whales are one row per whale, so group size is always 1/1/1 (Krista, 13 Nov 2026)
 function swGroup(o){ o.g_min="1"; o.g_best="1"; o.g_max="1"; }
 const CAPTAINS = ["MT","JS","TW","KN","PH","RW","MH","RK"];
@@ -231,6 +231,55 @@ function trafficMissing(t,a){
 // from HEADING_FROM an empty box exports blank (not recorded), before it na.
 const HEADING_FROM = "20261127";
 function headingShown(t,a){ return !isWA(t) && a.species==="Sperm whale"; }
+// Entries that can't be right are stopped at Save, with the same rules as the nightly merge (Krista, 16 Dec 2026)
+function groupWrong(o){
+  const out=[], lab={g_min:"minimum",g_best:"best",g_max:"maximum"}, n={};
+  ["g_min","g_best","g_max"].forEach(k=>{ const x=String(o[k]||"").trim();
+    if(!x || x.toLowerCase()==="na") return;
+    if(/^\d+(\.\d+)?$/.test(x)) n[k]=parseFloat(x); else out.push("group size "+lab[k]+" \""+x+"\" is not a number"); });
+  const v=["g_min","g_best","g_max"].filter(k=>n[k]!==undefined);
+  for(let i=1;i<v.length;i++) if(n[v[i-1]]>n[v[i]]){
+    out.push("group size is out of order: "+v.map(k=>lab[k]+" "+n[k]).join(", ")+". Minimum must be the smallest and maximum the biggest"); break; }
+  return out;
+}
+function timesWrong(list){   // list of [name, time] in the order they must happen
+  const v=list.filter(x=>hmToMin(x[1])!=null), out=[];
+  for(let i=1;i<v.length;i++) if(hmToMin(v[i][1])<hmToMin(v[i-1][1]))
+    out.push(v[i][0]+" ("+v[i][1]+") is before "+v[i-1][0]+" ("+v[i-1][1]+")");
+  return out;
+}
+function retT(t){ return t.status==="active" ? "" : t.return_t; }   // the return time only counts once the trip is finished
+function animalWrong(t,a,ret){ return groupWrong(a).concat(timesWrong([["departure time",t.departure_t],["start sighting time",a.sight_t],
+  ["start encounter time",a.enc_start_t],["end encounter time",a.enc_end_t],["return time",ret]])); }
+function sightWrong(t,s,ret){ return groupWrong(s).concat(timesWrong([["departure time",t.departure_t],["start sighting time",s.sight_t],["return time",ret]])); }
+function effortWrong(t){
+  const out=[];
+  t.effort.forEach((e,i)=>{ if(e.on_t && e.off_t) timesWrong([["on effort",e.on_t],["off effort",e.off_t]]).forEach(m=>out.push("Effort period "+(i+1)+": "+m));
+    else if(e.off_t) out.push("Effort period "+(i+1)+": there is an off effort time but no on effort time");
+    else if(e.on_t && i<t.effort.length-1) out.push("Effort period "+(i+1)+": there is no off effort time"); });
+  return out;
+}
+function tripStartWrong(t){
+  const out=[];
+  if(!t.vessel) out.push("pick the vessel");
+  if(!t.trip_n) out.push("pick the trip number");
+  if(t.vessel && t.vessel!=="WA" && t.trip_n && !t.practice){   // the same boat can't run the same tour twice in a day
+    const o=DB.trips.find(x=>x.id!==t.id && !x.practice && x.vessel===t.vessel && x.date===t.date && String(x.trip_n||"").split("_")[0]===t.trip_n.split("_")[0]);
+    if(o) out.push("this boat already has a tour "+t.trip_n.split("_")[0]+" today (trip "+o.trip_n+"). Check the trip number on both"); }
+  return out;
+}
+function tripEndWrong(t){
+  const out=timesWrong([["departure time",t.departure_t],["return time",t.return_t]]).concat(effortWrong(t));
+  t.encounters.forEach(e=>e.animals.forEach(a=>animalWrong(t,a,t.return_t).forEach(m=>out.push("Encounter "+e.encounter_n+", animal/pod "+a.animal_pod_n+" ("+(a.species||"?")+"): "+m))));
+  t.sightings.forEach(s=>sightWrong(t,s,t.return_t).forEach(m=>out.push("Sighting "+s.sighting_n+" ("+(s.species||"?")+"): "+m)));
+  t.unusual.forEach(u=>sightWrong(t,u,t.return_t).forEach(m=>out.push("Unusual species "+u.species_n+" ("+(u.species||"?")+"): "+m)));
+  return out;
+}
+function stopIfWrong(list){   // true = something can't be right, so stay on the page
+  if(!list.length) return false;
+  alert("Please check - this can't be right:\n• "+list.join("\n• ")+"\n\nFix it, then save again.");
+  return true;
+}
 function headingMissing(t,a){
   const out=[];
   if(!headingShown(t,a)) return out;
@@ -333,7 +382,7 @@ function newAnimal(e){
   return {id:uid(), animal_pod_n: e.animals.length+1, species:"", individual:"",
     sight_t:"", enc_start_t:"", enc_end_t:"",
     sight_wp:"", sight_dist:"", enc_start_wp:"", enc_end_wp:"",
-    lat:"", lon:"",
+    lat:"", lon:"", s_lat:"", s_lon:"", e_lat:"", e_lon:"",   // start encounter; start sighting; end encounter
     depth:"", swell:"", beaufort:"", temp:"",
     g_min:"", g_max:"", g_best:"",
     age_neo:"", age_sub:"", age_ad:"",
@@ -399,22 +448,38 @@ function timeInput(obj, key){
   w.appendChild(iw); const bw=document.createElement("div"); bw.className="now"; bw.appendChild(b); w.appendChild(bw);
   return w;
 }
-function gpsGrab(obj){
-  const w=document.createElement("div");
+/* One GPS button per recorded moment (Lucy, 16 Dec 2026): start sighting, start encounter, end encounter, on effort, off effort.
+   latK/lonK = where that position is kept; what = the moment, shown on the button. */
+const GPS_OPTS={enableHighAccuracy:true, timeout:30000};
+const GPS_REFRESH=new WeakMap();   // obj -> {latK: redraw}, so a position that arrives late still shows on screen
+function gpsStore(obj,latK,lonK,pos){
+  obj[latK]=pos.coords.latitude.toFixed(6); obj[lonK]=pos.coords.longitude.toFixed(6); save();
+  const f=(GPS_REFRESH.get(obj)||{})[latK]; if(f) f();
+}
+function gpsAuto(obj,latK,lonK){   // quiet try when Go ON / Go OFF effort is tapped; the button in the effort log is the back-up
+  if(navigator.geolocation) navigator.geolocation.getCurrentPosition(p=>gpsStore(obj,latK,lonK,p),()=>{},GPS_OPTS);
+}
+function gpsGrab(obj,what,latK,lonK){
+  latK=latK||"lat"; lonK=lonK||"lon";
+  const w=document.createElement("div"); w.style.gridColumn="1 / -1"; w.style.marginBottom="8px";
   const b=document.createElement("button"); b.type="button"; b.className="mid green";
-  b.textContent="📍 Grab GPS position";
+  b.textContent="📍 "+(what?"GPS: "+what:"Grab GPS position");
+  const x=document.createElement("button"); x.type="button"; x.className="del"; x.textContent="🗑 clear"; x.style.fontSize=".9rem";
   const p=document.createElement("p"); p.className="hint";
-  p.textContent = (obj.lat&&obj.lon) ? `Saved: ${obj.lat}, ${obj.lon}` : "Uses the tablet's own GPS (optional — waypoint number still works).";
+  const show=()=>{ const has=obj[latK]&&obj[lonK]; x.style.display=has?"":"none";
+    p.textContent = has ? `Saved: ${obj[latK]}, ${obj[lonK]}` : "Press it at that moment. Uses the tablet's own GPS (optional — waypoint number still works)."; };
+  const m=GPS_REFRESH.get(obj)||{}; m[latK]=show; GPS_REFRESH.set(obj,m); show();
+  x.onclick=()=>{ if(confirm("Clear this saved position?")){ obj[latK]=""; obj[lonK]=""; save(); show(); } };
   b.onclick=()=>{
     if(!navigator.geolocation){ p.textContent="No GPS available on this device."; return; }
+    if(obj[latK]&&obj[lonK]&&!confirm("A position is already saved here. Replace it with where the boat is now?")) return;
     p.textContent="Getting position…";
-    navigator.geolocation.getCurrentPosition(
-      pos=>{ obj.lat=pos.coords.latitude.toFixed(6); obj.lon=pos.coords.longitude.toFixed(6);
-             save(); p.textContent=`Saved: ${obj.lat}, ${obj.lon}`; },
-      err=>{ p.textContent="Couldn't get a position — this device may have no GPS, or blocks it for files opened from the computer. Use the waypoint number instead."; },
-      {enableHighAccuracy:true, timeout:15000});
+    navigator.geolocation.getCurrentPosition(pos=>gpsStore(obj,latK,lonK,pos),
+      err=>{ show(); p.textContent="Couldn't get a position — this device may have no GPS, or blocks it for files opened from the computer. "
+        +(obj[latK]&&obj[lonK]?"The earlier position is kept.":"Use the waypoint number instead."); },
+      GPS_OPTS);
   };
-  w.appendChild(b); w.appendChild(p); return w;
+  w.appendChild(b); w.appendChild(x); w.appendChild(p); return w;
 }
 function topbar(title, sub, backTo){
   const d=document.createElement("div"); d.className="topbar";
@@ -553,13 +618,14 @@ function renderTripSetup(){
   app.appendChild(c);
 
   const go=document.createElement("button"); go.className="big blue"; go.textContent="Start trip  ➜";
-  go.onclick=()=>{ if(!t.departure_t) t.departure_t=nowHm(); save();
+  go.onclick=()=>{ if(stopIfWrong(tripStartWrong(t))) return;
+    if(!t.departure_t) t.departure_t=nowHm(); save();
     screen={name:"trip", tripId:t.id}; render(); };
   app.appendChild(go);
 }
 
 /* ---------- TRIP DASHBOARD ---------- */
-function isAnimalDone(a){ return a.species && a.enc_start_t && a.enc_end_t && a.g_best; }
+function isAnimalDone(a){ return a.species && a.enc_start_t && a.enc_end_t && a.g_best && (a.states||[]).length>0; }
 function isEncDone(e){ return e.animals.length>0 && e.animals.every(isAnimalDone) && e.end_reason; }
 function isSigDone(s){ return s.species && s.sight_t && s.g_best; }
 function isUnuDone(u){ return u.species && u.sight_t && u.g_best; }
@@ -588,12 +654,10 @@ function renderTripDash(){
     if(wp===null) return;
     if(st==="on"){ const last=t.effort[t.effort.length-1];
       last.off_t=nowHm(); last.off_wp=wp.trim();
-      if(navigator.geolocation) navigator.geolocation.getCurrentPosition(
-        p=>{ last.off_lat=p.coords.latitude.toFixed(6); last.off_lon=p.coords.longitude.toFixed(6); save(); },()=>{},{timeout:10000});
+      gpsAuto(last,"off_lat","off_lon");
     } else { const seg={on_t:nowHm(), on_wp:wp.trim(), on_lat:"", on_lon:"", off_t:"", off_wp:"", off_lat:"", off_lon:""};
       t.effort.push(seg);
-      if(navigator.geolocation) navigator.geolocation.getCurrentPosition(
-        p=>{ seg.on_lat=p.coords.latitude.toFixed(6); seg.on_lon=p.coords.longitude.toFixed(6); save(); },()=>{},{timeout:10000});
+      gpsAuto(seg,"on_lat","on_lon");
     }
     save(); render();
   };
@@ -608,8 +672,10 @@ function renderTripDash(){
       const g=document.createElement("div"); g.className="grid2";
       g.appendChild(field("On effort time", timeInput(seg,"on_t")));
       g.appendChild(field("On waypoint", textInput(seg,"on_wp",{inputmode:"numeric"})));
+      g.appendChild(gpsGrab(seg,"on effort","on_lat","on_lon"));
       g.appendChild(field("Off effort time", timeInput(seg,"off_t")));
       g.appendChild(field("Off waypoint", textInput(seg,"off_wp",{inputmode:"numeric"})));
+      g.appendChild(gpsGrab(seg,"off effort","off_lat","off_lon"));
       sr.appendChild(g);
       const del=document.createElement("button"); del.className="del"; del.textContent="🗑 remove period";
       del.style.fontSize=".9rem";
@@ -757,10 +823,18 @@ function renderAnimal(){
   }
   c.appendChild(indiv);
 
-  c.appendChild(h('<div class="sect"></div><h2>Times</h2>'));
-  c.appendChild(field("Start sighting time (if seen >100 m first)", timeInput(a,"sight_t")));
-  c.appendChild(field("Start encounter time", timeInput(a,"enc_start_t")));
-  c.appendChild(field("End encounter time", timeInput(a,"enc_end_t")));
+  c.appendChild(h('<div class="sect"></div><h2>Times and waypoints</h2><p class="hint">Start sighting is only for animals first seen more than 100 m away.</p>'));
+  const gt=document.createElement("div"); gt.className="grid2"; gt.style.alignItems="end";   // time and its waypoint side by side, like the effort log (Lucy, 16 Dec 2026)
+  gt.appendChild(field("Start sighting time", timeInput(a,"sight_t")));
+  gt.appendChild(field("Start sight. waypoint", textInput(a,"sight_wp",{inputmode:"numeric"})));
+  gt.appendChild(gpsGrab(a,"start sighting","s_lat","s_lon"));
+  gt.appendChild(field("Start encounter time", timeInput(a,"enc_start_t")));
+  gt.appendChild(field("Start enc. waypoint", textInput(a,"enc_start_wp",{inputmode:"numeric"})));
+  gt.appendChild(gpsGrab(a,"start encounter"));
+  gt.appendChild(field("End encounter time", timeInput(a,"enc_end_t")));
+  gt.appendChild(field("End enc. waypoint", textInput(a,"enc_end_wp",{inputmode:"numeric"})));
+  gt.appendChild(gpsGrab(a,"end encounter","e_lat","e_lon"));
+  c.appendChild(gt);
   if(headingShown(t,a)){   // Tourism impact study (26 Nov 2026); sits under Times so it can be filled during the encounter (Krista, 8 Dec 2026)
     c.appendChild(h('<div class="sect"></div><h2>Whale heading</h2>'));
     c.appendChild(h('<p class="hint">Use the handheld compass, held away from the boat\'s metal and electronics. Compass degrees (0 to 359): the way the whale is swimming, tail to head. Leave a box empty if you couldn\'t get a reading.</p>'));
@@ -773,14 +847,8 @@ function renderAnimal(){
       "Away = turned away from our boat. Towards = turned towards it. A change of more than 10° counts as a turn."));
   }
 
-  c.appendChild(h('<div class="sect"></div><h2>Position</h2>'));
-  const g=document.createElement("div"); g.className="grid2";
-  g.appendChild(field("Start sight. waypoint", textInput(a,"sight_wp",{inputmode:"numeric"})));
-  g.appendChild(field("Sight. distance (m)", textInput(a,"sight_dist",{inputmode:"numeric"})));
-  g.appendChild(field("Start enc. waypoint", textInput(a,"enc_start_wp",{inputmode:"numeric"})));
-  g.appendChild(field("End enc. waypoint", textInput(a,"enc_end_wp",{inputmode:"numeric"})));
-  c.appendChild(g);
-  c.appendChild(gpsGrab(a));
+  c.appendChild(h('<div class="sect"></div><h2>Sighting distance</h2>'));
+  c.appendChild(field("Sight. distance (m)", textInput(a,"sight_dist",{inputmode:"numeric"})));
 
   c.appendChild(h('<div class="sect"></div><h2>Environment (100 m radius)</h2>'));
   const g2=document.createElement("div"); g2.className="grid2";
@@ -810,7 +878,7 @@ function renderAnimal(){
   // EVERY behavioural state seen (1/0 each, no order) plus every event seen (Krista, 25 Nov 2026 - replaces the
   // one-state rule of 13 Nov); sperm whales start with Resting ticked and other states can be added
   c.appendChild(h('<div class="sect"></div><h2>Behaviour — tick every state and event seen</h2>'));
-  c.appendChild(field("Behavioural states (tick all seen)", chipRow(BEH_STATES.map(b=>[b[1], b[0]]), a.states,
+  c.appendChild(field("Behavioural states (tick all seen) - required, at least one", chipRow(BEH_STATES.map(b=>[b[1], b[0]]), a.states,
     v=>{ a.states = a.states.includes(v) ? a.states.filter(x=>x!==v) : a.states.concat([v]); save(); render(); },
     {small:true, multi:true}),
     a.species==="Sperm whale" ? "Sperm whales start with Resting ticked; tick any other state you also saw."
@@ -866,12 +934,13 @@ function renderAnimal(){
     if(!a.enc_start_t) missing.push("start encounter time");
     if(!a.enc_end_t) missing.push("end encounter time");
     if(!a.g_best) missing.push("group size (best)");
-    if(a.events.length && !a.states.length) missing.push("behavioural state (tick at least one)");
+    if(!(a.states||[]).length) missing.push("behavioural state - tick at least one (the behaviour you saw)");   // required (Krista, 13 Dec 2026)
     if(a.g_min && a.g_min!=="na" && !(parseFloat(a.g_min)>=1)) missing.push("group size minimum (must be at least 1)");
     if(a.species==="Sperm whale" && [a.g_min,a.g_best,a.g_max].some(x=>x!=="1")) missing.push("group size 1 / 1 / 1 (sperm whales are one row per whale)");
     if(!isWA(t)) trafficMissing(t,a).forEach(m=>missing.push(m));
     headingMissing(t,a).forEach(m=>missing.push(m));
     if(missing.length){ alert("Can't finish this animal/pod yet — still empty:\n• "+missing.join("\n• ")+"\n\nFill these in (use NA where there is no data), then save."); return; }
+    if(stopIfWrong(animalWrong(t,a,retT(t)))) return;
     screen={name:"encounter", tripId:t.id, encId:e.id}; render();
   };
   app.appendChild(done);
@@ -973,6 +1042,7 @@ function renderSighting(){
     if(s.g_min && s.g_min!=="na" && !(parseFloat(s.g_min)>=1)) missing.push("group size minimum (must be at least 1)");
     if(s.species==="Sperm whale" && [s.g_min,s.g_best,s.g_max].some(x=>x!=="1")) missing.push("group size 1 / 1 / 1 (sperm whales are one row per whale)");
     if(missing.length){ alert("Can't finish this sighting yet — still empty:\n• "+missing.join("\n• ")+"\n\nFill these in (use NA where there is no data), then save."); return; }
+    if(stopIfWrong(sightWrong(t,s,retT(t)))) return;
     screen={name:"trip", tripId:t.id}; render();
   };
   app.appendChild(done);
@@ -982,7 +1052,7 @@ function renderSighting(){
     a.species=s.species; a.individual=s.individual;
     if(a.species==="Sperm whale") a.states=["resting"];
     a.sight_t=s.sight_t; a.sight_wp=s.sight_wp; a.sight_dist=s.sight_dist;
-    a.lat=s.lat; a.lon=s.lon;
+    a.s_lat=s.lat; a.s_lon=s.lon;   // where it was first seen; the encounter start gets its own position
     a.g_min=s.g_min; a.g_max=s.g_max; a.g_best=s.g_best;
     a.padoc_n=s.padoc_n; a.padoc_type=s.padoc_type;
     a.fluke=s.fluke; a.data_b=s.data_b; a.data_pid=s.data_pid;
@@ -1047,6 +1117,7 @@ function renderUnusual(){
   const done=document.createElement("button"); done.className="big green"; done.textContent="✓  Save — back to trip";
   done.onclick=()=>{
     if(u.g_min && u.g_min!=="na" && !(parseFloat(u.g_min)>=1)){ alert("Group size minimum must be at least 1."); return; }
+    if(stopIfWrong(sightWrong(t,u,retT(t)))) return;
     screen={name:"trip", tripId:t.id}; render(); };
   app.appendChild(done);
   const del=document.createElement("button"); del.className="big grey"; del.textContent="🗑  Delete this record";
@@ -1120,7 +1191,11 @@ function renderEndTrip(){
       } else {
         t.offEffortConfirmed=false;
       }
-      if(!t.return_t) t.return_t=nowHm();
+      if(!t.return_t){ t.return_t=nowHm(); save(); }
+      { const bad=tripStartWrong(t).concat(tripEndWrong(t));
+        if(effortState(t)==="on"){ const last=t.effort[t.effort.length-1];
+          timesWrong([["on effort",last.on_t],["return time",t.return_t]]).forEach(m=>bad.push("Effort period "+t.effort.length+": "+m)); }
+        if(stopIfWrong(bad)){ render(); return; } }
       const st=effortState(t);
       if(st==="on"){ const last=t.effort[t.effort.length-1]; last.off_t=t.return_t; }
       t.status="ended"; save(); screen={name:"home"}; render();
@@ -1128,7 +1203,7 @@ function renderEndTrip(){
     app.appendChild(end);
   } else {
     const back=document.createElement("button"); back.className="big grey"; back.textContent="✓  Save — back";
-    back.onclick=()=>{ screen={name:"trip", tripId:t.id}; render(); };
+    back.onclick=()=>{ if(stopIfWrong(tripStartWrong(t).concat(tripEndWrong(t)))) return; screen={name:"trip", tripId:t.id}; render(); };
     app.appendChild(back);
     const reopen=document.createElement("button"); reopen.className="big blue"; reopen.textContent="↩  Re-open this trip";
     reopen.onclick=()=>{ t.status="active"; save(); screen={name:"trip", tripId:t.id}; render(); };
@@ -1187,12 +1262,14 @@ function encounterRows(t, asObj){
       r["sighting_start_t"]=na(a.sight_t||a.enc_start_t);
       r["encounter_start_t"]=na(a.enc_start_t); r["encounter_end_t"]=na(a.enc_end_t);
       r["sighting_start_waypoint"]=na(a.sight_wp||a.enc_start_wp);
-      r["sighting_start_lat"]=na(a.lat); r["sighting_start_lon"]=na(a.lon);
+      // no separate sighting (time and waypoint left empty) = first seen at the encounter start, so the same position
+      const sep=a.sight_t||a.sight_wp, sOwn=a.s_lat&&a.s_lon;
+      r["sighting_start_lat"]=na(sOwn?a.s_lat:(sep?"":a.lat)); r["sighting_start_lon"]=na(sOwn?a.s_lon:(sep?"":a.lon));
       r["sighting_distance"]=na(a.sight_dist);
       r["encounter_start_waypoint"]=na(a.enc_start_wp);
       r["encounter_start_lat"]=na(a.lat); r["encounter_start_lon"]=na(a.lon);
       r["encounter_end_waypoint"]=na(a.enc_end_wp);
-      r["encounter_end_lat"]="na"; r["encounter_end_lon"]="na";
+      r["encounter_end_lat"]=na(a.e_lat); r["encounter_end_lon"]=na(a.e_lon);
       r["depth"]=na(a.depth); r["swell_height"]=na(a.swell);
       r["beaufort"]=na(a.beaufort); r["temp"]=na(a.temp);
       r["group_min"]=na(a.g_min); r["group_max"]=na(a.g_max); r["group_best"]=na(a.g_best);
