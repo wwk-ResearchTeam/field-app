@@ -248,6 +248,14 @@ function timesWrong(list){   // list of [name, time] in the order they must happ
     out.push(v[i][0]+" ("+v[i][1]+") is before "+v[i-1][0]+" ("+v[i-1][1]+")");
   return out;
 }
+/* End time before start time: told straight away, and they can't go on until it is fixed (Lucy, 17 Dec 2026) */
+function effortOrderWrong(t){ const out=[]; t.effort.forEach((e,i)=>timesWrong([["on effort",e.on_t],["off effort",e.off_t]]).forEach(m=>out.push("Effort period "+(i+1)+": "+m))); return out; }
+function encOrderWrong(a){ return timesWrong([["start encounter time",a.enc_start_t],["end encounter time",a.enc_end_t]]); }
+function stopIfEndFirst(list){   // true = an end time is before its start time, so stay on the page
+  if(!list.length) return false;
+  alert("End time is before start time. Please correct!\n\n• "+list.join("\n• "));
+  return true;
+}
 function retT(t){ return t.status==="active" ? "" : t.return_t; }   // the return time only counts once the trip is finished
 function animalWrong(t,a,ret){ return groupWrong(a).concat(timesWrong([["departure time",t.departure_t],["start sighting time",a.sight_t],
   ["start encounter time",a.enc_start_t],["end encounter time",a.enc_end_t],["return time",ret]])); }
@@ -438,12 +446,14 @@ function textInput(obj, key, {type="text", placeholder="", inputmode=""}={}){
   i.oninput=()=>{ obj[key]=i.value; save(); };
   return i;
 }
-function timeInput(obj, key){
+function timeInput(obj, key, check){   // check = told straight away if this time makes an end come before its start
   const w=document.createElement("div"); w.className="row";
   const i=document.createElement("input"); i.type="time"; i.value=obj[key]||"";
   i.oninput=()=>{ obj[key]=i.value; save(); };
+  // tablet: the clock picker sets the time in one go (change); keyboard: wait until they leave the box, not mid-typing
+  if(check) i.addEventListener(window.matchMedia && matchMedia("(pointer:coarse)").matches ? "change" : "blur", ()=>stopIfEndFirst(check()));
   const b=document.createElement("button"); b.type="button"; b.className="now"; b.textContent="NOW";
-  b.onclick=()=>{ obj[key]=nowHm(); i.value=obj[key]; save(); };
+  b.onclick=()=>{ obj[key]=nowHm(); i.value=obj[key]; save(); if(check) stopIfEndFirst(check()); };
   const iw=document.createElement("div"); iw.appendChild(i);
   w.appendChild(iw); const bw=document.createElement("div"); bw.className="now"; bw.appendChild(b); w.appendChild(bw);
   return w;
@@ -481,11 +491,11 @@ function gpsGrab(obj,what,latK,lonK){
   };
   w.appendChild(b); w.appendChild(x); w.appendChild(p); return w;
 }
-function topbar(title, sub, backTo){
+function topbar(title, sub, backTo, stop){   // stop() = true keeps them on the page
   const d=document.createElement("div"); d.className="topbar";
   if(backTo){
     const b=document.createElement("button"); b.className="backbtn"; b.textContent="‹";
-    b.onclick=()=>{ screen=backTo; render(); };
+    b.onclick=()=>{ if(stop && stop()) return; screen=backTo; render(); };
     d.appendChild(b);
   }
   const t=document.createElement("div"); t.className="title";
@@ -650,6 +660,7 @@ function renderTripDash(){
   const tog=document.createElement("button"); tog.className="mid "+(st==="on"?"red":"green");
   tog.textContent = st==="on" ? "Go OFF effort" : "Go ON effort";
   tog.onclick=()=>{
+    if(st!=="on" && stopIfEndFirst(effortOrderWrong(t))) return;
     const wp = prompt((st==="on"?"OFF":"ON")+" effort — GPS waypoint number (leave empty if none):","");
     if(wp===null) return;
     if(st==="on"){ const last=t.effort[t.effort.length-1];
@@ -659,7 +670,7 @@ function renderTripDash(){
       t.effort.push(seg);
       gpsAuto(seg,"on_lat","on_lon");
     }
-    save(); render();
+    save(); render(); stopIfEndFirst(effortOrderWrong(t));
   };
   eb.appendChild(tog);
   app.appendChild(eb);
@@ -670,10 +681,10 @@ function renderTripDash(){
       const sr=document.createElement("div"); sr.className="subrow";
       sr.appendChild(h('<div class="hint" style="font-weight:700;">Period '+(i+1)+(seg.on_t&&!seg.off_t?" — running":"")+'</div>'));
       const g=document.createElement("div"); g.className="grid2";
-      g.appendChild(field("On effort time", timeInput(seg,"on_t")));
+      g.appendChild(field("On effort time", timeInput(seg,"on_t",()=>effortOrderWrong({effort:[seg]}).map(m=>m.replace("period 1","period "+(i+1))))));
       g.appendChild(field("On waypoint", textInput(seg,"on_wp",{inputmode:"numeric"})));
       g.appendChild(gpsGrab(seg,"on effort","on_lat","on_lon"));
-      g.appendChild(field("Off effort time", timeInput(seg,"off_t")));
+      g.appendChild(field("Off effort time", timeInput(seg,"off_t",()=>effortOrderWrong({effort:[seg]}).map(m=>m.replace("period 1","period "+(i+1))))));
       g.appendChild(field("Off waypoint", textInput(seg,"off_wp",{inputmode:"numeric"})));
       g.appendChild(gpsGrab(seg,"off effort","off_lat","off_lon"));
       sr.appendChild(g);
@@ -684,27 +695,27 @@ function renderTripDash(){
       ec.appendChild(sr);
     });
     const addSeg=document.createElement("button"); addSeg.className="mid"; addSeg.textContent="＋ Add effort period manually";
-    addSeg.onclick=()=>{ t.effort.push({on_t:"",on_wp:"",on_lat:"",on_lon:"",off_t:"",off_wp:"",off_lat:"",off_lon:""}); save(); render(); };
+    addSeg.onclick=()=>{ if(stopIfEndFirst(effortOrderWrong(t))) return; t.effort.push({on_t:"",on_wp:"",on_lat:"",on_lon:"",off_t:"",off_wp:"",off_lat:"",off_lon:""}); save(); render(); };
     ec.appendChild(addSeg);
     app.appendChild(ec);
   } else {
     const addSeg=document.createElement("button"); addSeg.className="mid grey"; addSeg.style.margin="0 0 8px";
     addSeg.textContent="＋ Add effort period manually";
-    addSeg.onclick=()=>{ t.effort.push({on_t:"",on_wp:"",on_lat:"",on_lon:"",off_t:"",off_wp:"",off_lat:"",off_lon:""}); save(); render(); };
+    addSeg.onclick=()=>{ if(stopIfEndFirst(effortOrderWrong(t))) return; t.effort.push({on_t:"",on_wp:"",on_lat:"",on_lon:"",off_t:"",off_wp:"",off_lat:"",off_lon:""}); save(); render(); };
     app.appendChild(addSeg);
   }
 
   /* big record buttons */
   const be=document.createElement("button"); be.className="big blue"; be.textContent="🐋  New ENCOUNTER  (< 100 m)";
-  be.onclick=()=>{ const e=newEncounter(t); t.encounters.push(e); save();
+  be.onclick=()=>{ if(stopIfEndFirst(effortOrderWrong(t))) return; const e=newEncounter(t); t.encounters.push(e); save();
     screen={name:"encounter", tripId:t.id, encId:e.id}; render(); };
   app.appendChild(be);
   const bs=document.createElement("button"); bs.className="big teal"; bs.textContent="👀  New SIGHTING  (> 100 m)";
-  bs.onclick=()=>{ const s=newSighting(t); t.sightings.push(s); save();
+  bs.onclick=()=>{ if(stopIfEndFirst(effortOrderWrong(t))) return; const s=newSighting(t); t.sightings.push(s); save();
     screen={name:"sighting", tripId:t.id, sigId:s.id}; render(); };
   app.appendChild(bs);
   const bu=document.createElement("button"); bu.className="big orange"; bu.textContent="🦭  New UNUSUAL SPECIES";
-  bu.onclick=()=>{ const u=newUnusual(t); t.unusual.push(u); save();
+  bu.onclick=()=>{ if(stopIfEndFirst(effortOrderWrong(t))) return; const u=newUnusual(t); t.unusual.push(u); save();
     screen={name:"unusual", tripId:t.id, unuId:u.id}; render(); };
   app.appendChild(bu);
   if(droneOn(t)) app.appendChild(droneDashCard(t));
@@ -807,7 +818,7 @@ function renderAnimal(){
   const a=e && e.animals.find(x=>x.id===screen.aniId);
   if(!a){screen={name:"encounter",tripId:screen.tripId,encId:screen.encId};return render();}
   app.appendChild(topbar(`Encounter ${e.encounter_n} — animal/pod ${a.animal_pod_n}`, tripSub(t),
-    {name:"encounter", tripId:t.id, encId:e.id}));
+    {name:"encounter", tripId:t.id, encId:e.id}, ()=>stopIfEndFirst(encOrderWrong(a))));
 
   const c=document.createElement("div"); c.className="card";
   c.appendChild(field("Species", chipRow(SPECIES.map(s=>[s[1], s[0]]), a.species,
@@ -828,10 +839,10 @@ function renderAnimal(){
   gt.appendChild(field("Start sighting time", timeInput(a,"sight_t")));
   gt.appendChild(field("Start sight. waypoint", textInput(a,"sight_wp",{inputmode:"numeric"})));
   gt.appendChild(gpsGrab(a,"start sighting","s_lat","s_lon"));
-  gt.appendChild(field("Start encounter time", timeInput(a,"enc_start_t")));
+  gt.appendChild(field("Start encounter time", timeInput(a,"enc_start_t",()=>encOrderWrong(a))));
   gt.appendChild(field("Start enc. waypoint", textInput(a,"enc_start_wp",{inputmode:"numeric"})));
   gt.appendChild(gpsGrab(a,"start encounter"));
-  gt.appendChild(field("End encounter time", timeInput(a,"enc_end_t")));
+  gt.appendChild(field("End encounter time", timeInput(a,"enc_end_t",()=>encOrderWrong(a))));
   gt.appendChild(field("End enc. waypoint", textInput(a,"enc_end_wp",{inputmode:"numeric"})));
   gt.appendChild(gpsGrab(a,"end encounter","e_lat","e_lon"));
   c.appendChild(gt);
