@@ -110,6 +110,8 @@ function swGroup(o){ o.g_min="1"; o.g_best="1"; o.g_max="1"; }
 const CAPTAINS = ["MT","JS","TW","KN","PH","RW","MH","RK"];
 const CAMERAS = [["1","Camera 1 – Nikon D7500, 70–300 mm (first boat)"],["2","Camera 2 – Nikon D7500, 70–300 mm (second boat)"],["3","Camera 3 – Sony A7R V, 70–350 mm (Wawahia)"],["SIMON - A7RIII","Simon's Sony A7R III"]];   // labels 8 Dec 2026; codes unchanged
 const CAMERA_HINT = "Camera 1 goes on the first boat and Camera 2 on the second (the order can change). Wawahia uses Camera 3. If a camera was swapped, pick the one you actually used.";   // Simon's own Sony A7R III; database code "SIMON - A7RIII" (Krista, 13 Nov 2026)
+const CAM_LABEL={"1":"1 - D7500","2":"2 - D7500","3":"3 - A7RV","4":"4 - A6700"};   // the names the database uses (18 Dec 2026)
+function camOut(v){ v=camCode(v); return CAM_LABEL[v]||v; }
 function camCode(v){ return v==="Simon" ? "SIMON - A7RIII" : v; }   // trips saved before 13 Nov used "Simon"
 const GPS_NS = ["1","2","3"];
 const SPECIES = [   // display abbr -> database full name
@@ -1236,11 +1238,11 @@ function tripCommon(t){
     captain:na(t.captain==="other"?t.captain_other:t.captain),
     researcher_1:na(res[0]), researcher_2:na(res[1]), researcher_3:na(res[2]), researcher_4:na(res[3]),
     departure_t:na(t.departure_t), return_t:na(t.return_t),
-    camera_1_n:na(cams[0]&&camCode(cams[0].camera_n)), researcher_c1:na(cams[0]&&ini(cams[0].researcher)),
+    camera_1_n:na(cams[0]&&camOut(cams[0].camera_n)), researcher_c1:na(cams[0]&&ini(cams[0].researcher)),
     card_1_n:na(cams[0]&&cams[0].card), frames_c1:na(cams[0]&&cams[0].frames),
-    camera_2_n:na(cams[1]&&camCode(cams[1].camera_n)), researcher_c2:na(cams[1]&&ini(cams[1].researcher)),
+    camera_2_n:na(cams[1]&&camOut(cams[1].camera_n)), researcher_c2:na(cams[1]&&ini(cams[1].researcher)),
     card_2_n:na(cams[1]&&cams[1].card), frames_c2:na(cams[1]&&cams[1].frames),
-    camera_3_n:na(cams[2]&&camCode(cams[2].camera_n)), researcher_c3:na(cams[2]&&ini(cams[2].researcher)),
+    camera_3_n:na(cams[2]&&camOut(cams[2].camera_n)), researcher_c3:na(cams[2]&&ini(cams[2].researcher)),
     card_3_n:na(cams[2]&&cams[2].card), frames_c3:na(cams[2]&&cams[2].frames),
     gps_n:na(t.gps.gps_n), track_kms:na(t.gps.track_kms),
     track_type:na(t.gps.track_type),   // Complete / Incomplete, as the database spells it (18 Nov 2026)
@@ -1364,8 +1366,8 @@ function effortRow(t){
     const n=i+1;
     const onT=["On effort time 1","On effort time 2","On effort time 3"][i];
     const offT=["Off effort time 1","Off effort time 2","Off effort time 3"][i];
-    const onWP=["ON WP","On WP","On WP"][i]; // header names as in the sheet
-    const offWP=["OFF WP","Off WP","Off WP"][i];
+    const onWP=["ON WP","On WP","On WP 3"][i]; // periods 2 and 3 share a column name in the sheet, so period 3 is kept apart here
+    const offWP=["OFF WP","Off WP","Off WP 3"][i];
     const onLat=["On effort lat 1","On effort lat 2","On effort lat 3"][i];
     const onLon=["On effort long 1","On effort long 2 ","On effort long 3"][i];
     const offLat=["Off effort lat 1","Off effort lat 2","Off effort lat 3"][i];
@@ -1382,7 +1384,7 @@ function effortRow(t){
   // 00:00:00 = confirmed off effort the whole trip (the database's existing convention); blank = unanswered
   const noEffort = !t.effort.some(e=>e.on_t);
   r["Total time on effort"]= total ? minToHms(total) : (noEffort && t.offEffortConfirmed ? "00:00:00" : "");
-  return H_EFFORT.map(hh=>r[hh]);
+  return H_EFFORT.map((hh,i)=>H_EFFORT.indexOf(hh)===i ? r[hh] : (r[hh+" 3"]||""));   // second On WP / Off WP = period 3
 }
 /* ---- one-Excel-workbook-per-day export (no libraries: hand-built zip, stored entries) ---- */
 const CRC_T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[n]=c>>>0;}return t;})();
